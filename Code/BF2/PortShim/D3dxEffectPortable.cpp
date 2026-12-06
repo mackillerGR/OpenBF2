@@ -398,6 +398,7 @@ public:
     Shader* resolve(const ShaderRef& ref);
     void applyPass(Pass* pass);
     void reapplyParameterStates(Pass* pass);
+    void reapplyPassSamplers(Pass* pass);
     void uploadConstants(Pass* pass);
     void uploadOne(Shader* shader);
     void applySampler(Param* sampler, unsigned stage);
@@ -1612,6 +1613,33 @@ void Effect::reapplyParameterStates(Pass* pass)
     }
 }
 
+// [CHOSEN, not recovered] D3DX contract: CommitChanges also hands the device the textures of the
+// pass's own Sampler[n] = (...) and Texture[n] = (...) states, so a texture parameter set inside an
+// active pass reaches the stage. Shaders compiled from HLSL get theirs through their constant table
+// (uploadConstants); assembly shaders such as the leaf effect's ps_1_3 have no table and sample only
+// through these pass states, so without this every later leaf material in a pass drew with the
+// first material's texture. The state manager drops repeats of what a stage already holds.
+void Effect::reapplyPassSamplers(Pass* pass)
+{
+    for (const StateAssign& state : pass->states)
+    {
+        if (state.name != "sampler" && state.name != "texture")
+            continue;
+        string text;
+        for (char c : state.value)
+            if (!std::isspace(static_cast<unsigned char>(c)) && c != '<' && c != '>' && c != '(' && c != ')')
+                text.push_back(c);
+        Param* const p = param(text.c_str());
+        if (state.name == "sampler")
+        {
+            if (p)
+                applySampler(p, static_cast<unsigned>(state.index));
+        }
+        else
+            setTexture(static_cast<unsigned>(state.index), p ? p->texture : nullptr);
+    }
+}
+
 // ----- the vtable -------------------------------------------------------------------------------
 
 Effect* self(void* p) { return static_cast<Effect*>(p); }
@@ -2006,6 +2034,7 @@ long fxCommitChanges(void* e)
     if (fx->activePass)
     {
         fx->reapplyParameterStates(fx->activePass);
+        fx->reapplyPassSamplers(fx->activePass);
         fx->uploadConstants(fx->activePass);
     }
     return kOk;
